@@ -34,9 +34,10 @@ open question about the writer thread, and the rules for any change that settles
   a rejected block never gets an answer from the ingest queue. The fork-rejection tests and
   diagram scene 3 therefore take minutes, not seconds.
 - `REGTEST_BLOCK_BYTES` and `REGTEST_POS_BLOCK_BYTES` are written by the `#[ignore]`d
-  `regen_test_data` in `zebrad/tests/crosslink.rs`; the diagram scenes by
+  `regen_test_data` in `zebrad/tests/crosslink.rs`; the diagram scenes by the `#[ignore]`d
   `crosslink_write_finality_diagram_scenes`. Both are regenerated, never hand-edited, whenever
   the block format or the header count of a BFT block changes.
+  `crosslink_finality_diagram_scene_files_are_current` fails until the scenes are.
 - The build uses `panic = abort`: a new `assert!`, `unwrap`, or `expect` on a consensus path
   terminates the node when it fails.
 - A gap between what a change asks for and what the test format can express is reported in the

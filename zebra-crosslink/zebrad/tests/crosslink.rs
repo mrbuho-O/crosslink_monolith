@@ -5190,10 +5190,9 @@ fn diagram_scene_3(bonded: bool, fork_flags: u32) -> (TF, Vec<Arc<Block>>, Vec<A
     (tf, pow, fork)
 }
 
-/// Writes the three diagram scenes to `crosslink-test-data/`. Boots nothing: the files are
-/// built from `BlockGen` alone, so this runs alongside anything else.
-#[test]
-fn crosslink_write_finality_diagram_scenes() {
+/// The three diagram scenes, each with its checked-in file. Boots nothing: they are built from
+/// `BlockGen` alone, so this runs alongside anything else.
+fn diagram_scene_files() -> [(TF, PathBuf); 3] {
     let (tf1, pow1) = diagram_scene_1(false);
     let (tf2, pow2, fork2) = diagram_scene_2(false);
     let (tf3, pow3, fork3) = diagram_scene_3(false, 0);
@@ -5207,12 +5206,47 @@ fn crosslink_write_finality_diagram_scenes() {
     assert_eq!(pow3.len() + fork3.len(), 16);
     assert_eq!(fork2.len(), 3);
 
-    for (tf, name) in [
-        (tf1, "finality_diagram_1_candidate.zeccltf"),
-        (tf2, "finality_diagram_2_benign_reorg.zeccltf"),
-        (tf3, "finality_diagram_3_conflicting_fork.zeccltf"),
-    ] {
-        let path = diagram_scene_path(name);
+    [
+        (tf1, diagram_scene_path("finality_diagram_1_candidate.zeccltf")),
+        (tf2, diagram_scene_path("finality_diagram_2_benign_reorg.zeccltf")),
+        (tf3, diagram_scene_path("finality_diagram_3_conflicting_fork.zeccltf")),
+    ]
+}
+
+/// The checked-in diagram scenes are what the builders make now, byte for byte.
+#[test]
+fn crosslink_finality_diagram_scene_files_are_current() {
+    let mut stale = Vec::new();
+    for (tf, path) in diagram_scene_files() {
+        let built = tf.write_to_bytes();
+        let stored = std::fs::read(&path).unwrap_or_else(|err| panic!("reading {}: {err}", path.display()));
+        if built != stored {
+            let same = built.iter().zip(&stored).take_while(|(a, b)| a == b).count();
+            stale.push(format!(
+                "{}: {} bytes stored, {} built, first difference at byte {same}",
+                path.display(),
+                stored.len(),
+                built.len()
+            ));
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "the diagram scenes changed. If that was intended, write them again with \
+         `crosslink_write_finality_diagram_scenes` and review the result:\n{}",
+        stale.join("\n")
+    );
+}
+
+/// Writes the three diagram scenes to `crosslink-test-data/`.
+///
+/// A tool rather than a test, so it is `#[ignore]`d and runs only when named:
+///
+///     cargo nextest run -p zebrad --test crosslink crosslink_write_finality_diagram_scenes --run-ignored only
+#[ignore]
+#[test]
+fn crosslink_write_finality_diagram_scenes() {
+    for (tf, path) in diagram_scene_files() {
         assert!(tf.write_to_file(&path), "could not write {}", path.display());
     }
 }
