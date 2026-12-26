@@ -88,8 +88,12 @@ pub struct Ctx {
 /// Where lightwallet_server listens.
 #[derive(Clone, Debug)]
 pub struct Listen {
-    /// The gRPC address the operator chose. Loopback on its port is served beside it.
+    /// The gRPC address the operator chose, or the default. Loopback on its port is served
+    /// beside it.
     pub grpc: SocketAddr,
+    /// Whether the operator chose `grpc`. The default is an IPv6 address, which a host without
+    /// IPv6 can't bind.
+    pub grpc_chosen: bool,
     /// The readiness endpoint's port, always on loopback.
     pub ready_port: u16,
     /// TLS on every gRPC address, or plain text (h2c).
@@ -114,6 +118,31 @@ impl Listen {
             _ => binds.extend([v6_loopback, v4_loopback]),
         }
         binds
+    }
+
+    /// Binds the gRPC addresses with `bind`. Also returns the failure to report, if any: that of
+    /// the first address, unless it is the default and this host has no IPv6.
+    fn bind_grpc(
+        &self,
+        bind: impl Fn(SocketAddr) -> std::io::Result<TcpListener>,
+    ) -> (Vec<TcpListener>, Option<(SocketAddr, std::io::Error)>) {
+        let mut listeners = Vec::new();
+        let mut failure = None;
+        for (i, addr) in self.grpc_binds().into_iter().enumerate() {
+            match bind(addr) {
+                Ok(l) => {
+                    tracing::info!("lightwallet_server gRPC serving on {addr}");
+                    listeners.push(l);
+                }
+                // The rest are loopback addresses the first one may already cover.
+                Err(_) if i > 0 => {}
+                Err(_) if !self.grpc_chosen && bind((Ipv6Addr::LOCALHOST, 0).into()).is_err() => {
+                    tracing::debug!("lightwallet_server: no IPv6 here, so gRPC is not served on {addr}");
+                }
+                Err(e) => failure = Some((addr, e)),
+            }
+        }
+        (listeners, failure)
     }
 }
 
@@ -401,18 +430,12 @@ fn spawn_server(
             let port = listen.grpc.port();
             let ready_port = listen.ready_port;
             let tls = listen.tls.clone();
-            let mut listeners: Vec<TcpListener> = Vec::new();
-            for (i, addr) in listen.grpc_binds().into_iter().enumerate() {
-                match TcpListener::bind(addr) {
-                    Ok(l) => {
-                        l.set_nonblocking(true).expect("nonblocking listener");
-                        tracing::info!("lightwallet_server gRPC serving on {addr}");
-                        listeners.push(l);
-                    }
-                    // The rest are loopback addresses the chosen one may already cover.
-                    Err(e) if i == 0 => tracing::error!("lightwallet_server: cannot serve gRPC on {addr}: {e}"),
-                    Err(_) => {}
-                }
+            let (listeners, failure) = listen.bind_grpc(|addr| TcpListener::bind(addr));
+            if let Some((addr, e)) = failure {
+                tracing::error!("lightwallet_server: cannot serve gRPC on {addr}: {e}");
+            }
+            for l in &listeners {
+                l.set_nonblocking(true).expect("nonblocking listener");
             }
             if listeners.is_empty() {
                 tracing::error!("lightwallet_server: cannot bind port {port} on any stack");
@@ -2412,6 +2435,7 @@ mod tests {
         let port = free_port();
         let listen = Listen {
             grpc: SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            grpc_chosen: true,
             ready_port: free_port(),
             tls,
         };
@@ -2458,13 +2482,41 @@ mod tests {
 
     #[test]
     fn grpc_binds_cover_both_loopback_addresses() {
-        let listen = |grpc: &str| Listen { grpc: grpc.parse().expect("an address"), ready_port: 1, tls: None };
+        let listen = |grpc: &str| Listen {
+            grpc: grpc.parse().expect("an address"),
+            grpc_chosen: true,
+            ready_port: 1,
+            tls: None,
+        };
         let addrs = |list: &[&str]| list.iter().map(|a| a.parse().expect("an address")).collect::<Vec<SocketAddr>>();
         assert_eq!(listen("[::1]:9").grpc_binds(), addrs(&["[::1]:9", "127.0.0.1:9"]));
         assert_eq!(listen("127.0.0.1:9").grpc_binds(), addrs(&["127.0.0.1:9", "[::1]:9"]));
         assert_eq!(listen("[::]:9").grpc_binds(), addrs(&["[::]:9", "0.0.0.0:9"]));
         assert_eq!(listen("0.0.0.0:9").grpc_binds(), addrs(&["0.0.0.0:9", "[::1]:9"]));
         assert_eq!(listen("192.0.2.7:9").grpc_binds(), addrs(&["192.0.2.7:9", "[::1]:9", "127.0.0.1:9"]));
+    }
+
+    /// A host without IPv6 can't bind the default address, and serves IPv4 with nothing to report.
+    /// An address the operator chose, or a port already in use, is still reported.
+    #[test]
+    fn only_a_default_grpc_address_may_need_ipv6_the_host_lacks() {
+        use std::io::ErrorKind::{AddrInUse, AddrNotAvailable};
+        let v4 = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+        let no_ipv6 = |addr: SocketAddr| if addr.is_ipv6() { Err(AddrNotAvailable.into()) } else { v4() };
+        let port_in_use = |addr: SocketAddr| {
+            if addr.is_ipv6() && addr.port() != 0 { Err(AddrInUse.into()) } else { v4() }
+        };
+        for grpc in ["[::1]:9", "[::]:9"] {
+            let grpc: SocketAddr = grpc.parse().expect("an address");
+            let reported = |grpc_chosen, bind: &dyn Fn(SocketAddr) -> std::io::Result<TcpListener>| {
+                let (listeners, failure) = Listen { grpc, grpc_chosen, ready_port: 1, tls: None }.bind_grpc(bind);
+                assert_eq!(listeners.len(), 1, "IPv4 is served");
+                failure.map(|(addr, e)| (addr, e.kind()))
+            };
+            assert_eq!(reported(false, &no_ipv6), None);
+            assert_eq!(reported(true, &no_ipv6), Some((grpc, AddrNotAvailable)));
+            assert_eq!(reported(false, &port_in_use), Some((grpc, AddrInUse)));
+        }
     }
 
     /// IPv6 addresses in one /64 share a prefix and IPv4 addresses in one /16 share one; those in

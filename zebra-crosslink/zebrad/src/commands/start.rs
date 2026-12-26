@@ -472,7 +472,7 @@ impl StartCmd {
                  which other hosts can reach; plain text is for loopback only"
             ));
         }
-        Ok(crate::lightwalletd::Listen { grpc, ready_port, tls: None })
+        Ok(crate::lightwalletd::Listen { grpc, grpc_chosen: lwd.listen_addr.is_some(), ready_port, tls: None })
     }
 
     /// Returns the default inbound peer IPs that always receive block gossip in
@@ -1696,6 +1696,7 @@ mod tests {
         config.network.listen_addr.set_port(18233);
         let listen = StartCmd::lightwallet_server_listen(&config).expect("valid");
         assert_eq!((listen.grpc.to_string(), listen.ready_port), ("[::1]:28234".to_owned(), 28233));
+        assert!(!listen.grpc_chosen);
 
         config.lightwalletd.public = true;
         let listen = StartCmd::lightwallet_server_listen(&config).expect("valid");
@@ -1705,6 +1706,7 @@ mod tests {
         config.lightwalletd.ready_port = Some(9068);
         let listen = StartCmd::lightwallet_server_listen(&config).expect("valid");
         assert_eq!((listen.grpc.to_string(), listen.ready_port), ("192.0.2.7:9067".to_owned(), 9068));
+        assert!(listen.grpc_chosen);
     }
 
     /// Over random configs, lightwallet_server reaches other hosts only when public: a server
