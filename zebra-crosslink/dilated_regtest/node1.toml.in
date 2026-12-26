@@ -45,8 +45,9 @@ listen_addr = "127.0.0.1:8242"
 cache_dir = "@ROOT@/dilated_regtest/out/state1"
 delete_old_database = true
 ephemeral = false
-# Own seed per node (required with a custom cache_dir); created on first start.
-seed_file = "@ROOT@/dilated_regtest/out/state1.seed"
+# Own seed per node (required with a custom cache_dir); created on first start. Its folder is
+# the node's own too, because the signing image lives beside the seed.
+seed_file = "@ROOT@/dilated_regtest/out/state1.id/secret.seed"
 bft_public_address = "127.0.0.1:12302"
 network_identity_seed_string = "This is node two."
 network_local_port = 12002

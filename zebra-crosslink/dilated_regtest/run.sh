@@ -94,7 +94,7 @@ start_wallet() { # $1: node 0's STP address
   echo "wallet pid=$WALLET_PID"
 }
 
-mkdir -p "$OUT"; rm -rf "$OUT/state0" "$OUT/state1"; rm -f "$OUT"/state?.seed "$OUT"/node?.log* "$OUT"/node?.err* "$OUT"/wallet.log "$OUT"/wallet.err
+mkdir -p "$OUT"; rm -rf "$OUT/state0" "$OUT/state1" "$OUT"/state?.id; rm -f "$OUT"/state?.seed "$OUT"/tenderlink* "$OUT"/node?.log* "$OUT"/node?.err* "$OUT"/wallet.log "$OUT"/wallet.err
 START=$(date +%s)
 for n in 0 1; do start_node $n; done
 
