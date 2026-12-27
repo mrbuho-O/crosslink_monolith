@@ -1688,6 +1688,17 @@ fn test_check(flags: u32, condition: bool, message: &str) {
     test_check_outcome(condition, holds, message);
 }
 
+/// For an expectation the node has to answer. `Ok` holds the condition and its message, `Err`
+/// says why no answer came: a timeout, a failed request or a response of another kind. No answer
+/// meets no expectation, whatever the flags, as in `check_ingest`, so a node that stopped
+/// answering cannot pass for one whose state differs.
+fn test_check_answer(flags: u32, answer: Result<(bool, String), String>) {
+    match answer {
+        Ok((condition, message)) => test_check(flags, condition, &message),
+        Err(message) => test_check_outcome(false, false, &format!("no verdict: {message}")),
+    }
+}
+
 /// Records an instruction's outcome. `accepted` is what EXPECT_REJECTION_REASON reads back;
 /// `holds` is whether that outcome is the one the instruction's flags expected.
 fn test_check_outcome(accepted: bool, holds: bool, message: &str) {
@@ -2816,7 +2827,8 @@ pub(crate) async fn handle_instr(
         TestInstr::ExpectPoWChainLength(h) => {
             // Bounded, and every answer is recorded: an unbounded wait hangs the test if the state
             // service stops answering, and skipping the check on a missing tip passed silently.
-            let (holds, message) = match tokio::time::timeout(
+            // No answer never passes, not even under SHOULD_FAIL.
+            let answer = match tokio::time::timeout(
                 NODE_ANSWER_WAIT,
                 internal_handle.call.state(StateRequest::Tip),
             )
@@ -2824,16 +2836,16 @@ pub(crate) async fn handle_instr(
             {
                 Ok(Ok(StateResponse::Tip(Some((height, _))))) => {
                     let actual = height.0 + 1;
-                    (h == actual, format!("PoW chain length: expected {h}, actually {actual}"))
+                    Ok((h == actual, format!("PoW chain length: expected {h}, actually {actual}")))
                 }
                 Ok(Ok(StateResponse::Tip(None))) => {
-                    (false, format!("PoW chain length: expected {h}, but the node has no tip"))
+                    Ok((false, format!("PoW chain length: expected {h}, but the node has no tip")))
                 }
-                Ok(Ok(other)) => (false, format!("PoW chain length: the tip request answered {other:?}")),
-                Ok(Err(err)) => (false, format!("PoW chain length: the tip request failed: {err}")),
-                Err(_) => (false, format!("PoW chain length: no answer to the tip request within {NODE_ANSWER_WAIT:?}")),
+                Ok(Ok(other)) => Err(format!("PoW chain length: the tip request answered {other:?}")),
+                Ok(Err(err)) => Err(format!("PoW chain length: the tip request failed: {err}")),
+                Err(_) => Err(format!("PoW chain length: no answer to the tip request within {NODE_ANSWER_WAIT:?}")),
             };
-            test_check(flags, holds, &message);
+            test_check_answer(flags, answer);
         }
 
         TestInstr::ExpectRejectionReason(reason) => {
@@ -2982,18 +2994,18 @@ pub(crate) async fn handle_instr(
         },
 
         TestInstr::ExpectMempoolContains(transaction) => {
-            let (holds, message) = await_mempool(internal_handle, &transaction, MempoolExpect::Resident).await;
-            test_check(flags, holds, &message);
+            let answer = await_mempool(internal_handle, &transaction, MempoolExpect::Resident).await;
+            test_check_answer(flags, answer);
         }
 
         TestInstr::ExpectMempoolAbsent(transaction) => {
-            let (holds, message) = await_mempool(internal_handle, &transaction, MempoolExpect::Absent).await;
-            test_check(flags, holds, &message);
+            let answer = await_mempool(internal_handle, &transaction, MempoolExpect::Absent).await;
+            test_check_answer(flags, answer);
         }
 
         TestInstr::ExpectMempoolRejected(transaction) => {
-            let (holds, message) = await_mempool(internal_handle, &transaction, MempoolExpect::Rejected).await;
-            test_check(flags, holds, &message);
+            let answer = await_mempool(internal_handle, &transaction, MempoolExpect::Rejected).await;
+            test_check_answer(flags, answer);
         }
 
         TestInstr::ExpectBond(key, status, amount) => {
@@ -3002,7 +3014,7 @@ pub(crate) async fn handle_instr(
                 internal_handle.call.state(StateRequest::BondInfo(zebra_state::BondKey(key))),
             )
             .await;
-            let (holds, message) = match answer {
+            let answer = match answer {
                 Ok(Ok(StateResponse::BondInfo(info))) => {
                     let actual_status = info.as_ref().map_or(TF_BOND_ABSENT, |info| u64::from(info.status.code()));
                     let actual_amount = info.as_ref().map(|info| u64::from(info.amount));
@@ -3018,17 +3030,17 @@ pub(crate) async fn handle_instr(
                         ),
                         None => "no such bond".to_string(),
                     };
-                    (
+                    Ok((
                         status_holds && amount_holds,
                         format!("bond {}: expected status {} amount {}, actually {actual}{}",
                             BondKey(key), stake_expectation(status), stake_expectation(amount), ledger_identity(&key)),
-                    )
+                    ))
                 }
-                Ok(Ok(other)) => (false, format!("bond {}: the bond request answered {other:?}", BondKey(key))),
-                Ok(Err(err)) => (false, format!("bond {}: the bond request failed: {err}", BondKey(key))),
-                Err(_) => (false, format!("bond {}: no answer within {NODE_ANSWER_WAIT:?}", BondKey(key))),
+                Ok(Ok(other)) => Err(format!("bond {}: the bond request answered {other:?}", BondKey(key))),
+                Ok(Err(err)) => Err(format!("bond {}: the bond request failed: {err}", BondKey(key))),
+                Err(_) => Err(format!("bond {}: no answer within {NODE_ANSWER_WAIT:?}", BondKey(key))),
             };
-            test_check(flags, holds, &message);
+            test_check_answer(flags, answer);
         }
 
         TestInstr::ExpectFinalizerBank(pub_key, amount) => {
@@ -3038,15 +3050,15 @@ pub(crate) async fn handle_instr(
             )
             .await;
             let finalizer = PubKeyID(pub_key);
-            let (holds, message) = match answer {
+            let answer = match answer {
                 Ok(Ok(StateResponse::FinalizerRewardBalance(bank))) => {
-                    (bank == amount, format!("finalizer {finalizer} bank: expected {amount}, actually {bank}{}", ledger_identity(&pub_key)))
+                    Ok((bank == amount, format!("finalizer {finalizer} bank: expected {amount}, actually {bank}{}", ledger_identity(&pub_key))))
                 }
-                Ok(Ok(other)) => (false, format!("finalizer {finalizer} bank: the request answered {other:?}")),
-                Ok(Err(err)) => (false, format!("finalizer {finalizer} bank: the request failed: {err}")),
-                Err(_) => (false, format!("finalizer {finalizer} bank: no answer within {NODE_ANSWER_WAIT:?}")),
+                Ok(Ok(other)) => Err(format!("finalizer {finalizer} bank: the request answered {other:?}")),
+                Ok(Err(err)) => Err(format!("finalizer {finalizer} bank: the request failed: {err}")),
+                Err(_) => Err(format!("finalizer {finalizer} bank: no answer within {NODE_ANSWER_WAIT:?}")),
             };
-            test_check(flags, holds, &message);
+            test_check_answer(flags, answer);
         }
 
         TestInstr::ExpectPoolTotals(expected) => {
@@ -3055,7 +3067,7 @@ pub(crate) async fn handle_instr(
                 internal_handle.call.read_state(zebra_state::ReadRequest::TipPoolValues),
             )
             .await;
-            let (holds, message) = match answer {
+            let answer = match answer {
                 Ok(Ok(zebra_state::ReadResponse::TipPoolValues { tip_height, value_balance, .. })) => {
                     let actual = [
                         u64::from(value_balance.staking_delegated_amount()),
@@ -3063,20 +3075,20 @@ pub(crate) async fn handle_instr(
                         u64::from(value_balance.finalizer_rewards_amount()),
                     ];
                     let holds = expected.iter().zip(actual).all(|(&e, a)| e == TEST_STAKE_IGNORED || e == a);
-                    (
+                    Ok((
                         holds,
                         format!(
                             "pool totals at height {} [delegated, undelegated, finalizer rewards]: expected [{}], actually {actual:?}",
                             tip_height.0,
                             expected.map(stake_expectation).join(", ")
                         ),
-                    )
+                    ))
                 }
-                Ok(Ok(other)) => (false, format!("pool totals: the request answered {other:?}")),
-                Ok(Err(err)) => (false, format!("pool totals: the request failed: {err}")),
-                Err(_) => (false, format!("pool totals: no answer within {NODE_ANSWER_WAIT:?}")),
+                Ok(Ok(other)) => Err(format!("pool totals: the request answered {other:?}")),
+                Ok(Err(err)) => Err(format!("pool totals: the request failed: {err}")),
+                Err(_) => Err(format!("pool totals: no answer within {NODE_ANSWER_WAIT:?}")),
             };
-            test_check(flags, holds, &message);
+            test_check_answer(flags, answer);
         }
 
         TestInstr::ExpectPoSChainLength(h, tip) => {
@@ -4650,18 +4662,19 @@ enum MempoolExpect {
 
 /// Waits, within a bound, for `transaction` to reach the state `expect` names in the mempool.
 /// Peer-sent transactions are downloaded and verified asynchronously, so a single read would race
-/// the verification.
+/// the verification. `Err` when the mempool or the state did not answer, which no expectation
+/// accepts.
 async fn await_mempool(
     internal_handle: &NodeHandle,
     transaction: &Transaction,
     expect: MempoolExpect,
-) -> (bool, String) {
+) -> Result<(bool, String), String> {
     let txid = transaction.hash();
     let deadline = tokio::time::Instant::now() + NODE_ANSWER_WAIT;
     loop {
         let (resident, rejected, mined) = match mempool_tx_state(internal_handle, transaction).await {
             Ok(state) => state,
-            Err(err) => return (false, err),
+            Err(err) => return Err(err),
         };
         let state = format!("resident {resident}, rejected {rejected}, mined {mined}");
         let reached = match expect {
@@ -4670,7 +4683,7 @@ async fn await_mempool(
             MempoolExpect::Rejected => rejected,
         };
         if reached {
-            return (true, format!("mempool {txid}: {expect:?} ({state})"));
+            return Ok((true, format!("mempool {txid}: {expect:?} ({state})")));
         }
         // A rejected or mined transaction won't become resident, and a mined one won't become
         // rejected; say so now rather than at the deadline.
@@ -4680,16 +4693,16 @@ async fn await_mempool(
             MempoolExpect::Absent => false,
         };
         if settled_otherwise {
-            return (false, format!("mempool {txid}: expected {expect:?}, but it is {state}"));
+            return Ok((false, format!("mempool {txid}: expected {expect:?}, but it is {state}")));
         }
         if tokio::time::Instant::now() >= deadline {
-            return (
+            return Ok((
                 false,
                 format!(
                     "mempool {txid}: expected {expect:?}, still {state} after {NODE_ANSWER_WAIT:?} \
                      (a disabled mempool drops peer transactions without a word)"
                 ),
-            );
+            ));
         }
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
@@ -5237,6 +5250,26 @@ pub(crate) async fn instr_reader(internal_handle: NodeHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An expectation the node never answered fails under every flag, so SHOULD_FAIL can't
+    /// pass on a hung node. An answered one follows the flags as before.
+    #[test]
+    fn an_unanswered_expectation_fails_whatever_its_flags() {
+        let failed = |flags: u32, answer: Result<(bool, String), String>| {
+            let message = match &answer {
+                Ok((_, message)) | Err(message) => message.clone(),
+            };
+            test_check_answer(flags, answer);
+            TEST_FAILED_INSTR_IDXS.lock().unwrap().iter().any(|(_, failure)| failure.ends_with(&message))
+        };
+        for (i, flags) in [0, SHOULD_FAIL, ANY_OUTCOME].into_iter().enumerate() {
+            assert!(failed(flags, Err(format!("issue 509: no answer, case {i}"))), "flags {flags}");
+        }
+        assert!(!failed(0, Ok((true, "issue 509: holds".into()))));
+        assert!(!failed(SHOULD_FAIL, Ok((false, "issue 509: does not hold, as expected".into()))));
+        assert!(failed(0, Ok((false, "issue 509: does not hold".into()))));
+        assert!(failed(SHOULD_FAIL, Ok((true, "issue 509: holds, unexpectedly".into()))));
+    }
 
     const SHORT: StakingParameters = StakingParameters { period: 10, day_window: 5, action_delay: 6 };
 
